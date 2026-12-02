@@ -46,8 +46,11 @@ def add_mean_differences(data):
     return data.loc[eligible.reindex(data.index)]
 
 
-def evaluate_run(data, rf_params, seed, jobs):
+def evaluate_run(data, rf_params, seed, jobs, importance_rows=None):
+    # 検証4のスクリプトから空のリストを渡すと、そこに特徴量の重要度を追加する。
+    # 省略時はNoneになり、これまでの比較実験と同じ評価結果を返す。
     import numpy as np
+    import pandas as pd
     from sklearn.ensemble import RandomForestClassifier
     import clf_helpers
     from run_email_ablation import binary_counts, metrics_from_counts
@@ -88,6 +91,28 @@ def evaluate_run(data, rf_params, seed, jobs):
             y_org={"train": split["y_train"], "test": split["y_test"]},
             by_user=True, split_output=split,
         )
+        # 直前のdo_classification()でclassifierの学習は完了している。
+        # そのRFから重要度を取り出し、渡されたリストに1特徴量ずつ記録する。
+        if importance_rows is not None:
+            # 入力データと同じmaskで列名を選ぶことで、重要度の順番と揃える。
+            # 平均差なしは追加5列を除き、平均差ありは全列を対象にする。
+            names = np.asarray(feature_names)[mask]
+            # feature_importances_は、学習時の分岐で各特徴量が正常・不正を
+            # 分けることにどれだけ貢献したかを表す値。配列の順番は入力列と同じ。
+            importances = classifier.feature_importances_
+            # 大きい値を1位にする。同値には同じ順位を付ける。
+            # method="min"では、同率2位が2つあれば順位は1、2、2、4となる。
+            ranks = pd.Series(importances).rank(method="min", ascending=False).astype(int)
+            # zipで同じ位置の列名・重要度・順位を組にし、リストに1行ずつ追加する。
+            for name, importance, rank in zip(names, importances, ranks):
+                importance_rows.append(dict(
+                    # runは乱数の種、conditionは平均差なし／ありの条件名。
+                    run=seed, condition=condition, feature=name,
+                    importance=float(importance), rank=int(rank),
+                    # 平均差5列を後から絞り込めるように、該当列にTrueを付ける。
+                    is_mean_diff=name in DIFFERENCE_COLUMNS,
+                ))
+            # CSVへの書き出しは、検証4のrun_mean_diff_4week_importance.pyが行う。
         user_results = test["by_user"]["test_users"]
         predictions = {
             "week": (test["org_labels"], test["pred_bin"]),
